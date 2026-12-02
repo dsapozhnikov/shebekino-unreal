@@ -1,0 +1,13 @@
+{
+  "FileVersion": 3,
+  "EngineAssociation": "5.9",
+  "Category": "Games",
+  "Description": "Рыжик на Нежеголи",
+  "Modules": [
+    {
+      "Name": "Shebekino",
+      "Type": "Runtime",
+      "LoadingPhase": "Default"
+    }
+  ]
+}
