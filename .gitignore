@@ -6,3 +6,4 @@ Saved/
 *.sln
 BuildOutput/
 Build/*/FileOpenOrder/*.log
+__pycache__/

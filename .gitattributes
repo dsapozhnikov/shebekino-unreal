@@ -1,0 +1,4 @@
+*.bin binary
+*.png binary
+*.uasset binary
+*.umap binary
