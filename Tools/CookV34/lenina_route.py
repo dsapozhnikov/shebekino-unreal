@@ -1,12 +1,15 @@
 """Footprint of the Lenina location update and native navigation splicing."""
 import json
 import math
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import substring
+from lenina_clip import parts
+from native_navigation import Walk
 
 
 def load(path):
@@ -72,12 +75,62 @@ def stop_key(stop):
     return stop["name"] if stop["id"].startswith("v34-stop-") else stop["id"]
 
 
+def solid_polygon(solid):
+    outline = solid.get("outline", [])
+    if len(outline) >= 3:
+        return shapely.make_valid(Polygon(outline))
+    c, s = solid.get("plotCos", 1), solid.get("plotSin", 0)
+    w, d = solid.get("localWidth", solid["w"]), solid.get("localDepth", solid["d"])
+    return Polygon([(solid["x"]+u*c+v*s, solid["z"]-u*s+v*c)
+                    for u,v in [(-w,-d),(w,-d),(w,d),(-w,d)]])
+
+
+def splice_solids(base, revised, area):
+    # Match shared objects first. Cut changed collision envelopes at exactly the
+    # same boundary as visible wall panels, including wide and rotated footprints.
+    def key(s):
+        return json.dumps(s, sort_keys=True, separators=(",",":"))
+    merged=[]
+    counts=Counter()
+    for inside,(source,other) in enumerate(((base,revised),(revised,base))):
+        common=Counter(key(s) for s in other)
+        for solid in source:
+            fingerprint=key(solid)
+            if common[fingerprint]:
+                common[fingerprint]-=1
+                if not inside:
+                    merged.append(solid)
+                continue
+            shape=solid_polygon(solid)
+            outside=area.disjoint(shape); within=area.covers(shape)
+            if outside or within:
+                if bool(inside)==within:
+                    merged.append(solid)
+                continue
+            clipped=shape.intersection(area) if inside else shape.difference(area)
+            counts["revised" if inside else "base"]+=1
+            for polygon in parts(clipped,"Polygon"):
+                rings=(parts(shapely.constrained_delaunay_triangles(polygon),"Polygon")
+                       if polygon.interiors else (polygon,))
+                for ring in rings:
+                    if ring.area<1e-8:
+                        continue
+                    x0,z0,x1,z1=ring.bounds
+                    out={k:v for k,v in solid.items() if k not in
+                         {"outline","plotSin","plotCos","localWidth","localDepth"}}
+                    out.update(x=(x0+x1)/2,z=(z0+z1)/2,w=(x1-x0)/2,d=(z1-z0)/2,
+                               outline=[list(p) for p in ring.exterior.coords[:-1]])
+                    merged.append(out)
+    print("Clipped collision footprints", dict(counts), flush=True)
+    return merged
+
+
 def splice_navigation(old, new, output, area, route):
     base = load(old / "navigation.json")
     revised = load(new / "navigation.json")
     def inside(p):
         return bool(shapely.intersects_xy(area, p["x"], p["z"]))
-    base["solids"] = [s for s in base["solids"] if not inside(s)] + [s for s in revised["solids"] if inside(s)]
+    base["solids"] = splice_solids(base["solids"],revised["solids"],area)
     fresh = {stop_key(s): s for s in revised["stops"] if inside(s)}
     stops = []
     for s in base["stops"]:
@@ -171,3 +224,30 @@ def splice_navigation(old, new, output, area, route):
     info["report"]={"tiles":len(tiles),"samples":len(samples),"walkable":int(np.sum(samples!=-32768)),"bytes":len(blob)}
     (output/"navigation-grid.bin").write_bytes(blob)
     write(output/"navigation-grid.json",info)
+    verify_walk(output, route)
+
+
+def verify_walk(source, route):
+    nav=load(source/"navigation.json")
+    walk=Walk(source,nav)
+    for label,points in (("Lenina",route["axis"]),("Museum",route["museum"]["extension"]),
+                         ("Lugovaya",route["iceberg"]["path"])):
+        count=0
+        for a,b in zip(points,points[1:]):
+            dx,dz=b["x"]-a["x"],b["z"]-a["z"]
+            steps=max(1,math.ceil(math.hypot(dx,dz)/.1))
+            for i in range(steps):
+                x,z=a["x"]+dx*i/steps,a["z"]+dz*i/steps
+                if not walk.clear(x,z):
+                    raise ValueError(f"{label} blocked at {x:.3f}, {z:.3f}")
+            count+=steps
+        if not walk.clear(points[-1]["x"],points[-1]["z"]):
+            raise ValueError(f"{label} endpoint blocked")
+        print(f"{label}: {count+1} navigable samples, including endpoint",flush=True)
+    by_id={s["id"]:s for s in nav["stops"]}
+    if len(by_id)!=len(nav["stops"]):
+        raise ValueError("Duplicate stop ID")
+    for key,point in (("leninWalkStart",route["axis"][0]),("leninWalkEnd",route["museum"]["extension"][-1])):
+        stop=by_id[key]
+        if math.hypot(point["x"]-stop["x"],point["z"]-stop["z"])>1e-5 or not walk.directions(stop["x"],stop["z"]):
+            raise ValueError(f"{key} lost its original landing")
