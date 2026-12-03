@@ -23,7 +23,7 @@ $output = Join-Path $PSScriptRoot 'BuildOutput'
 $uat = Join-Path $engine 'Build/BatchFiles/RunUAT.bat'
 $cache = Join-Path (Split-Path $PSScriptRoot) 'Cache'
 $temp = Join-Path $cache 'Temp'
-New-Item -ItemType Directory -Force $temp | Out-Null
+New-Item -ItemType Directory -Force $temp, (Join-Path $cache 'DerivedData') | Out-Null
 $env:TEMP = $temp
 $env:TMP = $temp
 ${env:UE-LocalDataCachePath} = Join-Path $cache 'DerivedData'
@@ -35,7 +35,7 @@ $env:EM_CONFIG = Join-Path $SdkRoot '.emscripten'
 
 & $uat Turnkey -command=VerifySdk -platform=Wasm -unattended
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-& $uat BuildCookRun "-project=$project" -platform=Wasm -clientconfig=Shipping -build -cook -stage -pak -iostore -package -archive "-archivedirectory=$output" -unattended
+& $uat BuildCookRun "-project=$project" -platform=Wasm -clientconfig=Shipping -build -cook '-ddc=(EnginePak=InstalledEnginePak,Local)' -stage -pak -iostore -package -archive "-archivedirectory=$output" -unattended
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 $stage = Join-Path $output 'Wasm'

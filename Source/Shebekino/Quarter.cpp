@@ -29,7 +29,7 @@ IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, Shebekino, "Shebekino");
 namespace
 {
     // Original game coordinates are metres in the x/z plane. UE uses centimetres.
-    const FVector Start(-11570, -900, 110);
+    const FVector QuarterSpawnLocation(-11570, -900, 110);
     const FVector SchoolSteps(-6150, -3048, 40);
 }
 
@@ -67,7 +67,7 @@ AQuarterGameMode::AQuarterGameMode()
     HUDClass = AQuarterHUD::StaticClass();
     static ConstructorHelpers::FObjectFinder<UStaticMesh> BoxAsset(TEXT("/Engine/BasicShapes/Cube"));
     static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderAsset(TEXT("/Engine/BasicShapes/Cylinder"));
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> PaintAsset(TEXT("/Engine/BasicShapes/BasicShapeMaterial"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> PaintAsset(TEXT("/Game/Materials/QuarterPaint.QuarterPaint"));
     Cube = BoxAsset.Object;
     Cylinder = CylinderAsset.Object;
     BaseMaterial = PaintAsset.Object;
@@ -130,7 +130,7 @@ void AQuarterGameMode::InitGame(const FString& MapName, const FString& Options, 
     Fill->GetLightComponent()->SetMobility(EComponentMobility::Movable);
     Fill->GetLightComponent()->RecaptureSky();
 
-    World->SpawnActor<APlayerStart>(Start, FRotator(0, -8, 0));
+    World->SpawnActor<APlayerStart>(QuarterSpawnLocation, FRotator(0, -8, 0));
 }
 
 void AQuarterHUD::DrawHUD()
