@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from atlas import LENINA_GROUP
 from cook import INSTANCE, VERTEX, Source
 
 
@@ -25,6 +26,37 @@ def add(result, material, transforms, stats):
     result[material, :16] += np.einsum("nik,kl,njl->ij", transforms, sums, transforms, optimize=True).reshape(16)
     cofactor = np.stack([np.cross(linear[:, :, (i+1) % 3], linear[:, :, (i+2) % 3]) for i in range(3)], axis=2)
     result[material, 16:] += np.sum(cofactor @ areas, axis=0)
+
+
+def verify_street_tiles(source, scene, city, manifest):
+    """Resolve each new material exactly as the renderer does, including alpha and gutters."""
+    street = {i for i, t in enumerate(scene["textures"]) if t.get("detailGroup") == LENINA_GROUP}
+    if not street:
+        return
+    rects = {}
+    for src, dst in zip(scene["materials"], manifest["materials"], strict=True):
+        i = src.get("texture")
+        if i in street:
+            mapping = (dst["page"], tuple(dst["rect"]))
+            assert rects.setdefault(i, mapping) == mapping, f"Inconsistent atlas mapping for texture {i}"
+    assert street == rects.keys(), "Street includes unreferenced texture(s)"
+    signs = 0
+    for page in sorted({p for p, _ in rects.values()}):
+        with Image.open(city / manifest["atlases"][page]) as atlas:
+            for i, (p, rect) in rects.items():
+                if p != page:
+                    continue
+                x, y, w, h = [round(v * atlas.width) for v in rect]
+                with Image.open(source / scene["textures"][i]["file"]) as image:
+                    ow, oh = image.size
+                    if ow >= 2 * oh and ow <= 768 and oh <= 160:
+                        assert (ow, oh) == (w, h), f"Reduced sign {i}: {(ow, oh)} -> {(w, h)}"
+                        signs += 1
+                    tile = np.asarray(image.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS))
+                expected = np.pad(tile, ((8, 8), (8, 8), (0, 0)), mode="edge")
+                stored = np.asarray(atlas.crop((x - 8, y - 8, x + w + 8, y + h + 8)))
+                assert np.array_equal(stored, expected), f"Wrong pixels or atlas border for texture {i}"
+    print(f"Verified {len(rects)} street tiles in RGBA, including 8 px borders and {signs} unscaled signs.")
 
 
 def verify(source, city):
@@ -53,6 +85,7 @@ def verify(source, city):
         x, y, w, h = m["rect"]
         assert 0 < w <= 1 and 0 < h <= 1 and 0 <= x < x+w <= 1 and 0 <= y < y+h <= 1
         assert 0 <= m["page"] < len(manifest["atlases"])
+    verify_street_tiles(source, scene.data, city, manifest)
     files = {}
     native_prototypes = []
     lod_indices = {g["lod"] for g in manifest["geometries"] if "lod" in g}

@@ -8,6 +8,8 @@ from PIL import Image
 PAGE = 2048
 PAD = 5
 PIXEL_BUDGET = 8_000_000
+LENINA_GROUP = "lenina-iceberg"
+STREET_PIXEL_BUDGET = 5_400_000
 
 
 def srgb(values):
@@ -15,28 +17,53 @@ def srgb(values):
     return np.rint(255 * np.where(a <= .0031308, 12.92 * a, 1.055 * a ** (1 / 2.4) - .055)).astype("u1")
 
 
-def prepare_rectangles(source, textures):
+def prepare_rectangles(source, textures, *, long_edge=960, short_edge=512, pixel_budget=PIXEL_BUDGET):
     sources = []
     for texture in textures:
         path = source / texture["file"]
         with Image.open(path) as image:
             w, h = image.size
         # A long street sign needs horizontal resolution much more than a patch of asphalt.
-        cap = 960 if max(w, h) >= 1.9 * min(w, h) else 512
+        cap = long_edge if max(w, h) >= 1.9 * min(w, h) else short_edge
         scale = min(1.0, cap / max(w, h))
         sources.append((path, max(1, round(w * scale)), max(1, round(h * scale))))
-    shrink = min(1.0, math.sqrt(PIXEL_BUDGET / max(1, sum(w * h for _, w, h in sources))))
-    return [(None, 8, 8)] + [(p, max(1, round(w * shrink)), max(1, round(h * shrink))) for p, w, h in sources]
+    shrink = min(1.0, math.sqrt(pixel_budget / max(1, sum(w * h for _, w, h in sources))))
+    return [(p, max(1, round(w * shrink)), max(1, round(h * shrink))) for p, w, h in sources]
 
 
-def layout(rectangles):
+def street_rectangles(source, textures, ordinary):
+    desired = prepare_rectangles(source, textures, long_edge=1536, short_edge=1024, pixel_budget=math.inf)
+    minimum = []
+    for (path, width, height), (_, original_w, original_h) in zip(desired, ordinary):
+        # v34's lettering canvases are typically 512 x 66–140. Preserving these
+        # at full size keeps the menu, bank, and social-services lettering legible.
+        short_sign = width >= 2 * height and width <= 768 and height <= 160
+        minimum.append((width, height) if short_sign else (original_w, original_h))
+
+    def at_scale(scale):
+        return [(p, max(min_w, round(w * scale)), max(min_h, round(h * scale)))
+                for (p, w, h), (min_w, min_h) in zip(desired, minimum)]
+
+    if sum(w * h for _, w, h in desired) <= STREET_PIXEL_BUDGET:
+        return desired
+    low, high = 0.0, 1.0
+    for _ in range(20):
+        mid = (low + high) / 2.0
+        if sum(w * h for _, w, h in at_scale(mid)) <= STREET_PIXEL_BUDGET:
+            low = mid
+        else:
+            high = mid
+    return at_scale(low)
+
+
+def layout(rectangles, pad):
     """Best-fit decreasing shelves keep atlas generation deterministic and dependency-free."""
     pages = []
     placements = [None] * len(rectangles)
     order = sorted(range(len(rectangles)), key=lambda i: (-rectangles[i][2], -rectangles[i][1], i))
     for i in order:
         _, width, height = rectangles[i]
-        w, h = width + PAD * 2, height + PAD * 2
+        w, h = width + pad * 2, height + pad * 2
         fits = [(PAGE - shelf[1] - w, page_no, row)
                 for page_no, shelves in enumerate(pages) for row, shelf in enumerate(shelves)
                 if shelf[1] + w <= PAGE and h <= shelf[2]]
@@ -51,18 +78,17 @@ def layout(rectangles):
             y = shelves[-1][0] + shelves[-1][2] if row else 0
             shelves.append([y, 0, h])
         shelf = pages[page_no][row]
-        placements[i] = (page_no, shelf[1] + PAD, shelf[0] + PAD, width, height)
+        placements[i] = (page_no, shelf[1] + pad, shelf[0] + pad, width, height)
         shelf[1] += w
     return placements, len(pages)
 
 
-def build_atlases(source, output, textures):
-    rectangles = prepare_rectangles(source, textures)
-    placements, count = layout(rectangles)
+def write_pages(rectangles, output, *, first_page=0, pad=PAD, padding_mode="wrap"):
+    placements, count = layout(rectangles, pad)
     pages = []
     for page_no in range(count):
         used = [(i, s) for i, s in enumerate(placements) if s[0] == page_no]
-        edge = max(max(s[1] + s[3] + PAD, s[2] + s[4] + PAD) for _, s in used)
+        edge = max(max(s[1] + s[3] + pad, s[2] + s[4] + pad) for _, s in used)
         size = min(PAGE, 2 ** math.ceil(math.log2(max(16, edge))))
         canvas = Image.new("RGBA", (size, size))
         for i, (_, x, y, w, h) in used:
@@ -72,13 +98,38 @@ def build_atlases(source, output, textures):
             else:
                 with Image.open(file) as original:
                     tile = original.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
-            # Periodically extended gutters protect bilinear/trilinear taps from adjacent tiles.
-            padded = np.pad(np.asarray(tile), ((PAD, PAD), (PAD, PAD), (0, 0)), mode="wrap")
-            canvas.paste(Image.fromarray(padded), (x - PAD, y - PAD))
-            placements[i] = (page_no, [x / size, y / size, w / size, h / size])
-        name = f"atlas{page_no}.png"
+            padded = np.pad(np.asarray(tile), ((pad, pad), (pad, pad), (0, 0)), mode=padding_mode)
+            canvas.paste(Image.fromarray(padded), (x - pad, y - pad))
+        name = f"atlas{first_page + page_no}.png"
         canvas.save(output / name, compress_level=6)
         pages.append(name)
+        for i, (_, x, y, w, h) in used:
+            placements[i] = (page_no, [x / size, y / size, w / size, h / size])
+    return pages, [(first_page + p, rect) for p, rect in placements]
+
+
+def build_atlases(source, output, textures):
+    # Reserve the original city's budget and layout. Updating one street should
+    # neither degrade its neighbours' textures nor invalidate their cached pages.
+    street_ids = [i for i, t in enumerate(textures) if t.get("detailGroup") == LENINA_GROUP]
+    street_set = set(street_ids)
+    city_ids = [i for i in range(len(textures)) if i not in street_set]
+    city = prepare_rectangles(source, [textures[i] for i in city_ids])
+    pages, city_rects = write_pages([(None, 8, 8)] + city, output)
+    placements = [None] * (len(textures) + 1)
+    placements[0] = city_rects[0]
+    for i, rect in zip(city_ids, city_rects[1:]):
+        placements[i + 1] = rect
+    if street_ids:
+        # Street-side windows and shop lettering are painted directly on the
+        # source canvas. Keep their extra texels even when the whole city is large.
+        ordinary = prepare_rectangles(source, textures)
+        street = street_rectangles(source, [textures[i] for i in street_ids], [ordinary[i] for i in street_ids])
+        new_pages, street_rects = write_pages(street, output, first_page=len(pages),
+                                              pad=8, padding_mode="edge")
+        pages.extend(new_pages)
+        for i, rect in zip(street_ids, street_rects):
+            placements[i + 1] = rect
     return pages, placements
 
 

@@ -1,4 +1,7 @@
-"""Import the complete city atlas pages as GPU-compressed, mipped texture assets."""
+"""Import the city's PNG atlas pages as GPU-compressed, mipped texture assets."""
+import json
+import os
+import struct
 from pathlib import Path
 
 import unreal as ue
@@ -10,9 +13,13 @@ DEST = "/Game/CityTextures"
 
 
 def main():
-    pages = sorted(SOURCE.glob("atlas*.png"))
-    if not pages:
-        raise RuntimeError(f"No atlas*.png pages in {SOURCE}")
+    names = json.loads((SOURCE / "city.json").read_bytes())["atlases"]
+    requested = set(os.environ.get("SHEBEKINO_ATLAS_PAGES", "").split())
+    if requested.difference(names):
+        raise ValueError(f"Unknown atlas page(s): {sorted(requested.difference(names))}")
+    pages = [SOURCE / n for n in names if not requested or n in requested]
+    if not pages or not all(p.is_file() for p in pages):
+        raise RuntimeError("The city manifest lists missing atlas images")
     ue.EditorAssetLibrary.make_directory(DEST)
     tasks = []
     for page in pages:
@@ -35,7 +42,15 @@ def main():
             texture.set_editor_property(key, value)
         if not ue.EditorAssetLibrary.save_loaded_asset(texture, only_if_is_dirty=False):
             raise RuntimeError(f"Failed to save {path}")
-        ue.log(f"CITY_ATLAS {path} {texture.blueprint_get_size_x()}x{texture.blueprint_get_size_y()}")
+        with page.open("rb") as png:
+            png.seek(16)
+            width, height, depth, colour = struct.unpack(">IIBB", png.read(10))
+        if ((width, height) != (texture.blueprint_get_size_x(), texture.blueprint_get_size_y())
+                or depth != 8 or colour != 6):
+            raise RuntimeError(f"Atlas dimensions or PNG colour type changed for {path}")
+        ue.log(f"CITY_ATLAS {path} {width}x{height} RGBA8 "
+               f"sRGB={texture.get_editor_property('srgb')} mip={texture.get_editor_property('mip_gen_settings')} "
+               f"compression={texture.get_editor_property('compression_settings')}")
     ue.log(f"CITY_ATLASES_SAVED {len(pages)}")
 
 

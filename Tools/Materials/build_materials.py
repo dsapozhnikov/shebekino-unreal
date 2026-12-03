@@ -158,6 +158,11 @@ def build_surface(name, blend, white, instanced=False):
         output(albedo, ue.MaterialProperty.MP_EMISSIVE_COLOR)
     else:
         output(albedo, ue.MaterialProperty.MP_BASE_COLOR)
+        # A fixed diffuse sky contribution keeps painted facades legible when
+        # the WebGPU mobile path cannot sample a captured sky irradiance map.
+        sky_fill = node(mat, ue.MaterialExpressionMultiply, 25, -160, const_b=.18)
+        wire(albedo, sky_fill, "A")
+        output(sky_fill, ue.MaterialProperty.MP_EMISSIVE_COLOR)
         roughness = node(mat, ue.MaterialExpressionScalarParameter, -140, 280,
                          parameter_name="Roughness", default_value=.84)
         specular = node(mat, ue.MaterialExpressionConstant, -140, 410, r=.23)
@@ -301,11 +306,17 @@ def main():
     white = ASSETS.load_asset("/Engine/EngineResources/WhiteSquareTexture")
     if not white:
         raise RuntimeError("Missing default white texture")
+    lit_only = os.environ.get("SHEBEKINO_LIT_SURFACES_ONLY") == "1"
     for name, mode in (("CitySurface", ue.BlendMode.BLEND_OPAQUE),
                        ("CityCutout", ue.BlendMode.BLEND_MASKED),
                        ("CityTranslucent", ue.BlendMode.BLEND_TRANSLUCENT)):
+        if lit_only and mode == ue.BlendMode.BLEND_TRANSLUCENT:
+            continue
         build_surface(name, mode, white)
         build_surface(name.replace("City", "CityInstanced"), mode, white, instanced=True)
+    if lit_only:
+        ue.log("CITY_LIT_SURFACES_SAVED")
+        return
     build_water()
     image = Path(os.environ.get("SHEBEKINO_SKY_PNG", ROOT / "Saved/GeneratedMaterialSources/CitySkyDay.png"))
     sky = build_sky(import_sky(image))

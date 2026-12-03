@@ -16,11 +16,17 @@ async function main() {
   const data = await fs.readFile(path.join(site, 'world-data.js'));
   const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
   const digestText = bytes => digest(bytes.toString('utf8').replaceAll('\r\n','\n'));
-  const tags = {'38e3fd2a93bed1e29b80ca2244e923a211f8869c02848b8b1bc59480da03dea6':'cc9f8d1',
-    'b138bfd32d822208e21366c640752627d561441e17b5451c3d4e04a6780e372b':'914e3cc'};
-  const revision=tags[digestText(original)];
-  if (!revision || digestText(data) !== '3c8fc8535e06611d615268c764f58b2e318c952cdd61a94158ef09a4f5865e72')
-    throw Error('Expected the public v34 source or its 914e3cc road extension.');
+  const releaseWorld = '3c8fc8535e06611d615268c764f58b2e318c952cdd61a94158ef09a4f5865e72';
+  const versions = [
+    {revision:'cc9f8d1', game:'38e3fd2a93bed1e29b80ca2244e923a211f8869c02848b8b1bc59480da03dea6', world:releaseWorld},
+    {revision:'914e3cc', game:'b138bfd32d822208e21366c640752627d561441e17b5451c3d4e04a6780e372b', world:releaseWorld},
+    {revision:'84e1a4e', game:'665587d8fa013e893db4aa8c049b565e7a9047b6766bd7e1c21c0cadedbbfde0',
+      world:'301c8c452aca5d1f2a408d65ccac07bdd5ff0b18cf15a6a6a7a69c512a5f4980'}
+  ];
+  const gameHash = digestText(original), worldHash = digestText(data);
+  const version = versions.find(v => v.game === gameHash && v.world === worldHash);
+  if (!version) throw Error('Unsupported source pair: use v34, road revision 914e3cc, or Lenina revision 84e1a4e.');
+  const {revision} = version;
   const marker = 'packs.clear();batches.clear();';
   const snapshot = 'const v34BakeRoots = scene.children.filter(obj => obj !== sky);';
   const renderer = 'new T.WebGLRenderer({canvas:view,antialias:!phoneMode,powerPreference:\'high-performance\'})';

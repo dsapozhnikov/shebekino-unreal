@@ -285,6 +285,8 @@ def carry_other_files(previous, prepared):
     owned = {"city.json"}
     if all((prepared / name).is_file() for name in native_navigation.FILES):
         owned.update(native_navigation.FILES)
+    if (prepared / "lenina-route.json").is_file():
+        owned.add("lenina-route.json")
     manifest = previous / "city.json"
     if manifest.exists():
         old = json.loads(manifest.read_bytes())
@@ -322,6 +324,8 @@ def main():
         cook(source, prepared, args.cell_size)
         if all((source / name).is_file() for name in native_navigation.FILES):
             native_navigation.prepare(source, prepared)
+        if (source / "lenina-route.json").is_file():
+            shutil.copyfile(source / "lenina-route.json", prepared / "lenina-route.json")
         backup = Path(temp) / "previous"
         if target.exists():
             target.rename(backup)
