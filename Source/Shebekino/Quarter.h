@@ -37,6 +37,10 @@ public:
     void Visit(int32 Index);
     void Use();
 private:
+    void BeginRouteCheck();
+    TArray<FVector2D> RoutePoints;
+    int32 RouteIndex=INDEX_NONE;
+    double RouteMeters=0;
     FVector2D Axis=FVector2D::ZeroVector;
     float DoorCooldown=0;
     void MoveTo(const FVector& Feet,float Yaw);

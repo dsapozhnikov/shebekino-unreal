@@ -43,6 +43,8 @@ if (!(Test-Path -LiteralPath (Join-Path $stage 'index.html')) -or
     !(Get-ChildItem -LiteralPath $stage -Filter '*.wasm' -Recurse -File)) {
     throw "The Web archive in $stage is incomplete."
 }
+& $env:EMSDK_NODE (Join-Path $PSScriptRoot 'Tools/Web/prepare-entry.mjs') $stage
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $checker = Join-Path $engine 'Platforms/Wasm/Build/Tools/deploy/check_stage.py'
 if (Test-Path -LiteralPath $checker) {
     & (Join-Path $engine 'Binaries/ThirdParty/Python3/Win64/python.exe') $checker $stage

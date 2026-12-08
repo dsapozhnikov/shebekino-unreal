@@ -4,11 +4,9 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/InputComponent.h"
-#include "Components/SkyLightComponent.h"
 #include "Engine/Canvas.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
-#include "Engine/SkyLight.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -16,6 +14,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Modules/ModuleManager.h"
+#include <cstdio>
 
 IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, Shebekino, "Shebekino");
 
@@ -40,9 +39,8 @@ void AQuarterGameMode::InitGame(const FString& MapName,const FString& Options,FS
     Key->SetMobility(EComponentMobility::Movable); Key->SetIntensity(3.2f);
     Key->SetLightColor(FLinearColor(1.f,.93f,.83f));
     Key->SetDynamicShadowDistanceMovableLight(4800); Key->SetDynamicShadowCascades(2);
-    auto* Fill=W->SpawnActor<ASkyLight>();
-    auto* Sky=Fill->GetLightComponent(); Sky->SetMobility(EComponentMobility::Movable);
-    Sky->SetIntensity(.75f); Sky->RecaptureSky();
+    // The street materials already include diffuse sky fill. A live cubemap
+    // capture at startup would filter six additional views on the WebGPU device.
     const auto& S=Walk.Stops[StartStop];
     W->SpawnActor<APlayerStart>(S.Feet+FVector(0,0,80),FRotator(0,S.Yaw,0));
 }
@@ -63,7 +61,32 @@ void AQuarterCharacter::BeginPlay()
     if(auto* G=GetWorld()->GetAuthGameMode<AQuarterGameMode>())
     {
         Selected=CurrentStop=G->StartStop; G->View->Stream(GetActorLocation(),true);
+        if(FParse::Param(FCommandLine::Get(),TEXT("VerifyLeninaWalk")))
+            BeginRouteCheck();
     }
+}
+void AQuarterCharacter::BeginRouteCheck()
+{
+    const auto Route=CityData::Json(TEXT("lenina-route.json"));
+    if(!Route) return;
+    auto Append=[this](const TArray<TSharedPtr<FJsonValue>>& Points)
+    {
+        for(const auto& Point:Points)
+        {
+            const auto P=Point->AsObject();
+            const FVector2D Next(P->GetNumberField(TEXT("x"))*100.,P->GetNumberField(TEXT("z"))*100.);
+            if(RoutePoints.IsEmpty() || !RoutePoints.Last().Equals(Next,.01))
+                RoutePoints.Add(Next);
+        }
+    };
+    Append(Route->GetArrayField(TEXT("axis")));
+    Append(Route->GetObjectField(TEXT("museum"))->GetArrayField(TEXT("extension")));
+    if(RoutePoints.Num()<2 || FVector2D::Distance(FVector2D(GetActorLocation()),RoutePoints[0])>1.)
+    {
+        std::puts("LENINA_CHECK FAILED wrong start"); RoutePoints.Reset(); return;
+    }
+    RouteIndex=1;
+    std::puts("LENINA_CHECK START");
 }
 void AQuarterCharacter::SetupPlayerInputComponent(UInputComponent* Input)
 {
@@ -90,16 +113,25 @@ void AQuarterCharacter::Tick(float Dt)
     G->View->Stream(GetActorLocation()); DoorCooldown=FMath::Max(0.f,DoorCooldown-Dt);
     PC->bEnableClickEvents=true; PC->bEnableTouchEvents=true;
     if(Guide) return;
-    if(!Axis.IsNearlyZero())
+    FVector2D InputAxis=Axis;
+    double TargetDistance=TNumericLimits<double>::Max();
+    if(RoutePoints.IsValidIndex(RouteIndex))
+    {
+        const auto Delta=RoutePoints[RouteIndex]-FVector2D(GetActorLocation());
+        TargetDistance=Delta.Size();
+        PC->SetControlRotation(FRotator(0,FVector(Delta,0).Rotation().Yaw,0));
+        InputAxis=FVector2D(1,0);
+    }
+    if(!InputAxis.IsNearlyZero())
     {
         const FRotator R(0,PC->GetControlRotation().Yaw,0);
-        const FVector2D A=Axis.GetClampedToMaxSize(1);
+        const FVector2D A=InputAxis.GetClampedToMaxSize(1);
         const auto Move=R.RotateVector(FVector(A.X,A.Y,0));
         const double Speed=PC->IsInputKeyDown(EKeys::LeftShift)||PC->IsInputKeyDown(EKeys::RightShift)?720:390;
         const FVector2D D(Move.X,Move.Y);
         const auto Here=GetActorLocation();
         FVector2D P(Here.X,Here.Y); float Height=Here.Z-78;
-        const double Distance=Speed*FMath::Min(Dt,.12f);
+        const double Distance=FMath::Min(TargetDistance,Speed*FMath::Min(Dt,.12f));
         const int32 Steps=FMath::Max(1,FMath::CeilToInt(Distance/12));
         const FVector2D Step=D*(Distance/Steps);
         auto Try=[&](const FVector2D& Q)
@@ -111,6 +143,25 @@ void AQuarterCharacter::Tick(float Dt)
         for(int32 I=0;I<Steps;++I)
             if(!Try(P+Step)) { Try(P+FVector2D(Step.X,0)); Try(P+FVector2D(0,Step.Y)); }
         SetActorLocation(FVector(P.X,P.Y,Height+78));
+        if(RoutePoints.IsValidIndex(RouteIndex))
+        {
+            const FVector2D Actual(GetActorLocation());
+            const double Moved=FVector2D::Distance(Actual,FVector2D(Here));
+            RouteMeters+=Moved/100.;
+            if(Moved+.1<Distance)
+            {
+                std::printf("LENINA_CHECK FAILED blocked %.3f m\n",RouteMeters);
+                RoutePoints.Reset();
+            }
+            else if(FVector2D::Distance(Actual,RoutePoints[RouteIndex])<.01)
+            {
+                ++RouteIndex;
+                if(RouteIndex%20==0 || RouteIndex==RoutePoints.Num())
+                    std::printf("LENINA_CHECK %s %.3f m at %.3f %.3f point %d/%d\n",
+                        RouteIndex==RoutePoints.Num()?"FINISH":"PROGRESS",RouteMeters,
+                        Actual.X/100.,Actual.Y/100.,RouteIndex,RoutePoints.Num());
+            }
+        }
     }
     NearbyDoor=INDEX_NONE;
     float Nearest=MAX_flt;
